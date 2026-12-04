@@ -63,7 +63,15 @@ def run(args: argparse.Namespace) -> None:
         if args.skills_action == "list":
             root = skill_root().resolve()
             for path in sorted(root.glob("*/SKILL.md")):
-                if path.parent.resolve().parent == root:
+                skill = path.parent.resolve()
+                target = path.resolve()
+                # Match read_skill() containment so directories or escaping
+                # symlinks named SKILL.md are never advertised by `list`.
+                if (
+                    skill.parent == root
+                    and target.is_relative_to(skill)
+                    and target.is_file()
+                ):
                     print(path.parent.name)
             return
         content = read_skill(args.name, args.path)

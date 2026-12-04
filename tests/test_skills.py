@@ -85,7 +85,11 @@ class TestSkills(unittest.TestCase):
                     "assert 'Shell' in Machine.subclasses_dict; "
                     "assert isinstance(__version__, str)",
                 ],
-                env={**os.environ, "HOME": home},
+                env={
+                    **os.environ,
+                    "HOME": home,
+                    "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+                },
                 check=True,
             )
 
@@ -102,7 +106,11 @@ class TestSkills(unittest.TestCase):
                         f"from {module} import {symbol}; "
                         f"assert {key!r} in {symbol}.subclasses_dict",
                     ],
-                    env={**os.environ, "HOME": home},
+                    env={
+                        **os.environ,
+                        "HOME": home,
+                        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+                    },
                     check=True,
                 )
 
@@ -257,3 +265,53 @@ class TestSkills(unittest.TestCase):
                 self.skipTest(f"Directory symlinks are unavailable: {exc}")
             with patch("tempfile.tempdir", str(alias)):
                 self.test_resource_locations()
+
+    def test_list_skips_unreadable_or_escaping_skill_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skills_dir = root / "skills"
+            valid = skills_dir / "valid-guide"
+            valid.mkdir(parents=True)
+            (valid / "SKILL.md").write_text("valid", encoding="utf-8")
+
+            # A directory named SKILL.md is matched by glob("*/SKILL.md")
+            # but is not a readable skill file.
+            (skills_dir / "dir-entry" / "SKILL.md").mkdir(parents=True)
+
+            # A SKILL.md symlink escaping its skill directory must be omitted.
+            outside = root / "outside.md"
+            outside.write_text("secret", encoding="utf-8")
+            escaping = skills_dir / "escaping-guide"
+            escaping.mkdir(parents=True)
+            (escaping / "SKILL.md").symlink_to(outside)
+
+            output = io.StringIO()
+            with (
+                patch("dpdispatcher.skills.skill_root", return_value=skills_dir),
+                contextlib.redirect_stdout(output),
+            ):
+                run(parse_args(["skills", "list"]))
+            self.assertEqual(output.getvalue().splitlines(), ["valid-guide"])
+
+    def test_dir_exposes_lazy_exports_without_importing_runtime(self) -> None:
+        import dpdispatcher
+
+        self.assertTrue(set(dpdispatcher.__all__).issubset(dir(dpdispatcher)))
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys, dpdispatcher; "
+                    "names = dir(dpdispatcher); "
+                    "assert set(dpdispatcher.__all__).issubset(names); "
+                    "assert 'dpdispatcher.submission' not in sys.modules",
+                ],
+                env={
+                    **os.environ,
+                    "HOME": home,
+                    "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+                },
+                cwd=home,
+                check=True,
+            )

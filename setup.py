@@ -17,6 +17,8 @@ class BuildPy(build_py):
         if destination.exists():
             shutil.rmtree(destination)
         source = Path(__file__).parent / "skills"
+        if not source.is_dir():
+            raise FileNotFoundError(f"Missing bundled skills directory: {source}")
         for path in source.rglob("*"):
             if path.is_file() and not path.is_symlink():
                 target = (
