@@ -328,10 +328,13 @@ class TestSkills(unittest.TestCase):
                 zf.writestr("skills/README.md", "# top-level file\n")
                 zf.writestr("skills/example/SKILL.md", "# example\n")
                 zf.writestr("skills/example/ref.md", "reference\n")
-            root = zipfile.Path(archive, "skills/")
             output = io.StringIO()
             with (
-                patch("dpdispatcher.skills.skill_root", return_value=root),
+                zipfile.ZipFile(archive) as reader,
+                patch(
+                    "dpdispatcher.skills.skill_root",
+                    return_value=zipfile.Path(reader, "skills/"),
+                ),
                 contextlib.redirect_stdout(output),
             ):
                 run(parse_args(["skills", "list"]))
