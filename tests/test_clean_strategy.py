@@ -100,15 +100,70 @@ class TestInvalidStrategyFailsFast(unittest.TestCase):
             mock_upload.assert_not_called()
 
 
-class TestFailedResultPolicy(unittest.TestCase):
-    """The opt-in run policy forwards failed-result downloads."""
+class TestCleanJobs(unittest.TestCase):
+    """Recovery records survive cleanup that was explicitly deferred."""
 
-    def test_run_submission_requests_failed_results(self) -> None:
+    def _make_submission(self, clean_result: bool) -> Submission:
         sub = Submission.__new__(Submission)
-        sub.belonging_jobs = [MagicMock(job_state=JobStatus.finished)]
+        sub.submission_hash = "test_hash"
+        sub.machine = MagicMock()
+        sub.machine.context.clean.return_value = clean_result
+        return sub
+
+    @patch("dpdispatcher.submission.record.write")
+    @patch("dpdispatcher.submission.record.remove")
+    def test_deferred_cleanup_preserves_record(
+        self, remove: MagicMock, write: MagicMock
+    ) -> None:
+        sub = self._make_submission(False)
+
+        self.assertFalse(sub.clean_jobs())
+
+        sub.machine.context.clean.assert_called_once_with()
+        remove.assert_not_called()
+        write.assert_called_once_with(sub)
+
+    @patch("dpdispatcher.submission.record.remove")
+    def test_successful_cleanup_removes_record(self, remove: MagicMock) -> None:
+        sub = self._make_submission(True)
+
+        self.assertTrue(sub.clean_jobs())
+
+        remove.assert_called_once_with("test_hash")
+
+    @patch("dpdispatcher.submission.record.write")
+    @patch("dpdispatcher.submission.record.remove")
+    def test_deferred_cleanup_preserves_record_when_persist_fails(
+        self, remove: MagicMock, write: MagicMock
+    ) -> None:
+        write.side_effect = RuntimeError("disk full")
+        sub = self._make_submission(False)
+
+        with self.assertRaisesRegex(RuntimeError, "disk full"):
+            sub.clean_jobs()
+
+        remove.assert_not_called()
+        write.assert_called_once_with(sub)
+
+
+class TestFailedResultPolicy(unittest.TestCase):
+    """Opt-in run policies control failed-result downloads and raising."""
+
+    def _make_submission(self, job_states: Sequence[JobStatus]) -> Submission:
+        sub = Submission.__new__(Submission)
+        sub.belonging_jobs = [
+            MagicMock(
+                job_state=state,
+                job_hash=f"job-{idx}",
+                job_id=str(idx),
+                failure_reason="task exited with 1",
+            )
+            for idx, state in enumerate(job_states)
+        ]
         sub.belonging_tasks = []
         sub.submission_hash = "test_hash"
         sub.machine = MagicMock()
+        sub.machine.context.remote_root = "/tmp/fake_remote"
         sub.resources = MagicMock()
         sub.resources.strategy = {"ratio_unfinished": 0.0}
         sub.resources.wait_time = 0
@@ -119,7 +174,12 @@ class TestFailedResultPolicy(unittest.TestCase):
         sub.try_download_result = MagicMock(return_value=True)
         sub.try_download_error_info = MagicMock()
         sub.submission_to_json = MagicMock()
-        sub.serialize = MagicMock(return_value={})
+        sub.clean_jobs = MagicMock()
+        sub.serialize = MagicMock(return_value={"submission_hash": "test_hash"})
+        return sub
+
+    def test_run_submission_requests_failed_results(self) -> None:
+        sub = self._make_submission([JobStatus.finished])
 
         sub.run_submission(
             clean=False,
@@ -128,6 +188,59 @@ class TestFailedResultPolicy(unittest.TestCase):
         )
 
         sub.try_download_result.assert_called_once_with(include_failed=True)
+
+    @patch("dpdispatcher.submission.record.write")
+    def test_raise_on_failure_false_returns_and_persists_record(
+        self, write: MagicMock
+    ) -> None:
+        sub = self._make_submission([JobStatus.finished, JobStatus.failed])
+
+        result = sub.run_submission(
+            clean=True,
+            check_interval=0,
+            continue_on_failure=True,
+            raise_on_failure=False,
+            include_failed_results=True,
+        )
+
+        self.assertEqual(result, {"submission_hash": "test_hash"})
+        sub.try_download_result.assert_called_once_with(include_failed=True)
+        sub.clean_jobs.assert_not_called()
+        write.assert_called_once_with(sub)
+
+    @patch("dpdispatcher.submission.record.write")
+    def test_raise_on_failure_false_tolerates_record_write_error(
+        self, write: MagicMock
+    ) -> None:
+        write.side_effect = RuntimeError("disk full")
+        sub = self._make_submission([JobStatus.failed])
+
+        result = sub.run_submission(
+            clean=True,
+            check_interval=0,
+            continue_on_failure=True,
+            raise_on_failure=False,
+        )
+
+        self.assertEqual(result, {"submission_hash": "test_hash"})
+        sub.clean_jobs.assert_not_called()
+        write.assert_called_once_with(sub)
+
+    @patch("dpdispatcher.submission.record.write")
+    def test_raise_on_failure_default_raises_for_failed_jobs(
+        self, write: MagicMock
+    ) -> None:
+        sub = self._make_submission([JobStatus.failed])
+
+        with self.assertRaisesRegex(RuntimeError, "1 job\\(s\\) failed"):
+            sub.run_submission(
+                clean=True,
+                check_interval=0,
+                continue_on_failure=True,
+            )
+
+        sub.clean_jobs.assert_not_called()
+        write.assert_called_once_with(sub)
 
 
 class TestDownloadResult(unittest.TestCase):
