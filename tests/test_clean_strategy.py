@@ -146,8 +146,112 @@ class TestCleanJobs(unittest.TestCase):
         write.assert_called_once_with(sub)
 
 
+class TestFailedResultPolicy(unittest.TestCase):
+    """Opt-in run policies control failed-result downloads and raising."""
+
+    def _make_submission(self, job_states: Sequence[JobStatus]) -> Submission:
+        sub = Submission.__new__(Submission)
+        sub.belonging_jobs = [
+            MagicMock(
+                job_state=state,
+                job_hash=f"job-{idx}",
+                job_id=str(idx),
+                failure_reason="task exited with 1",
+            )
+            for idx, state in enumerate(job_states)
+        ]
+        sub.belonging_tasks = []
+        sub.submission_hash = "test_hash"
+        sub.machine = MagicMock()
+        sub.machine.context.remote_root = "/tmp/fake_remote"
+        sub.resources = MagicMock()
+        sub.resources.strategy = {"ratio_unfinished": 0.0}
+        sub.resources.wait_time = 0
+        sub.try_recover_from_json = MagicMock()
+        sub.update_submission_state = MagicMock()
+        sub.check_all_finished = MagicMock(return_value=True)
+        sub.handle_unexpected_submission_state = MagicMock()
+        sub.try_download_result = MagicMock(return_value=True)
+        sub.try_download_error_info = MagicMock()
+        sub.submission_to_json = MagicMock()
+        sub.clean_jobs = MagicMock()
+        sub.serialize = MagicMock(return_value={"submission_hash": "test_hash"})
+        return sub
+
+    def test_run_submission_requests_failed_results(self) -> None:
+        sub = self._make_submission([JobStatus.finished])
+
+        sub.run_submission(
+            clean=False,
+            check_interval=0,
+            include_failed_results=True,
+        )
+
+        sub.try_download_result.assert_called_once_with(include_failed=True)
+
+    @patch("dpdispatcher.submission.record.write")
+    def test_raise_on_failure_false_returns_and_persists_record(
+        self, write: MagicMock
+    ) -> None:
+        sub = self._make_submission([JobStatus.finished, JobStatus.failed])
+
+        result = sub.run_submission(
+            clean=True,
+            check_interval=0,
+            continue_on_failure=True,
+            raise_on_failure=False,
+            include_failed_results=True,
+        )
+
+        self.assertEqual(result, {"submission_hash": "test_hash"})
+        sub.try_download_result.assert_called_once_with(include_failed=True)
+        sub.clean_jobs.assert_not_called()
+        write.assert_called_once_with(sub)
+
+    @patch("dpdispatcher.submission.record.write")
+    def test_raise_on_failure_false_tolerates_record_write_error(
+        self, write: MagicMock
+    ) -> None:
+        write.side_effect = RuntimeError("disk full")
+        sub = self._make_submission([JobStatus.failed])
+
+        result = sub.run_submission(
+            clean=True,
+            check_interval=0,
+            continue_on_failure=True,
+            raise_on_failure=False,
+        )
+
+        self.assertEqual(result, {"submission_hash": "test_hash"})
+        sub.clean_jobs.assert_not_called()
+        write.assert_called_once_with(sub)
+
+    @patch("dpdispatcher.submission.record.write")
+    def test_raise_on_failure_default_raises_for_failed_jobs(
+        self, write: MagicMock
+    ) -> None:
+        sub = self._make_submission([JobStatus.failed])
+
+        with self.assertRaisesRegex(RuntimeError, "1 job\\(s\\) failed"):
+            sub.run_submission(
+                clean=True,
+                check_interval=0,
+                continue_on_failure=True,
+            )
+
+        sub.clean_jobs.assert_not_called()
+        write.assert_called_once_with(sub)
+
+
 class TestDownloadResult(unittest.TestCase):
     """Result-download status must distinguish success from retry exhaustion."""
+
+    def test_include_failed_download_requests_failed_tasks(self) -> None:
+        sub = Submission.__new__(Submission)
+        sub.download_jobs = MagicMock()
+
+        self.assertTrue(sub.try_download_result(include_failed=True))
+        sub.download_jobs.assert_called_once_with(include_failed=True)
 
     def test_successful_download_returns_true(self) -> None:
         sub = Submission.__new__(Submission)
