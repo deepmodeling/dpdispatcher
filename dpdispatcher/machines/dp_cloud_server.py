@@ -287,7 +287,7 @@ class Bohrium(Machine):
 
     def check_finish_tag(self, job: "Job") -> bool:
         job_tag_finished = job.job_hash + "_job_tag_finished"
-        dlog.info("check if job finished: ", job.job_id, job_tag_finished)
+        dlog.info("check if job finished: %s %s", job.job_id, job_tag_finished)
         return self.context.check_file_exists(job_tag_finished)
         # return
         # pass
